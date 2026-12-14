@@ -78,15 +78,14 @@ module.exports = async (req, res) => {
           message: 'This email is already registered and verified. Please log in instead.'
         });
       }
-      userRecord = existing;
-      try {
-        const p = db.initPool();
-        if (p) {
-          await p.query('UPDATE users SET password_hash = $1 WHERE LOWER(TRIM(email)) = LOWER(TRIM($2))', [password_hash, normalizedEmail]);
-        }
-      } catch (upErr) {
-        console.warn('[Register Password Update Warning]:', upErr.message);
-      }
+      userRecord = (await db.updateUnverifiedUser({
+        name: name.trim(),
+        username: cleanUsername,
+        email: normalizedEmail,
+        password_hash,
+        role: assignedRole,
+        stream: rawStream
+      })) || existing;
     }
 
     if (!userRecord) {
@@ -165,8 +164,22 @@ module.exports = async (req, res) => {
     }
 
     const isDelivered = Boolean(emailResult && emailResult.delivered);
+    const isProd = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
 
     if (!isDelivered) {
+      if (!isProd) {
+        return res.status(200).json({
+          success: true,
+          delivered: false,
+          localFallback: true,
+          fallbackPin: pin,
+          emailError: emailResult.error || 'Provider unavailable',
+          message: `Account created! Local verification PIN: ${pin} (email provider unavailable: ${emailResult.error || 'not configured'}).`,
+          email: normalizedEmail,
+          username: cleanUsername,
+          role: assignedRole
+        });
+      }
       return res.status(500).json({
         success: false,
         delivered: false,

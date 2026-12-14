@@ -16,33 +16,56 @@ const ROOT_DIR = fs.existsSync(path.join(__dirname, '..', '..', 'emails_outbox.j
 
 const OUTBOX_FILE = path.join(ROOT_DIR, 'emails_outbox.json');
 const CONFIG_FILE = path.join(ROOT_DIR, 'email_config.json');
+const TMP_CONFIG_FILE = path.join('/tmp', 'email_config.json');
+
+function normalizeBrevoKey(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.startsWith('xkeysib-')) return s;
+  try {
+    const decoded = Buffer.from(s, 'base64').toString('utf8');
+    if (decoded.startsWith('{')) {
+      const parsed = JSON.parse(decoded);
+      if (parsed && typeof parsed.api_key === 'string') {
+        return parsed.api_key.trim();
+      }
+    }
+  } catch (e) {}
+  return s;
+}
 
 // Read dynamic configuration from .env and email_config.json on every call
 function getActiveEmailConfig() {
   let fileConfig = {};
-  if (fs.existsSync(CONFIG_FILE)) {
-    try {
-      fileConfig = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8'));
-    } catch (e) {}
+  const candidates = [CONFIG_FILE, TMP_CONFIG_FILE];
+  for (const cfgPath of candidates) {
+    if (fs.existsSync(cfgPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+        fileConfig = Object.assign(fileConfig, parsed);
+      } catch (e) {}
+    }
   }
 
-  const brevoKey = (process.env.BREVO_API_KEY || fileConfig.brevo_api_key || '').trim();
-  const brevoFrom = (process.env.BREVO_FROM_EMAIL || fileConfig.brevo_from_email || fileConfig.sender_email || 'campus2career7@gmail.com').trim();
+  const provider = (fileConfig.provider || process.env.EMAIL_PROVIDER || 'brevo').trim().toLowerCase();
+  const brevoKey = normalizeBrevoKey(fileConfig.brevo_api_key || process.env.BREVO_API_KEY || '');
+  const brevoFrom = (fileConfig.brevo_from_email || process.env.BREVO_FROM_EMAIL || fileConfig.sender_email || 'campus2career7@gmail.com').trim();
 
-  const resendKey = (process.env.RESEND_API_KEY || fileConfig.resend_api_key || '').trim();
-  const resendFrom = (process.env.RESEND_FROM_EMAIL || fileConfig.resend_from_email || 'onboarding@resend.dev').trim();
+  const resendKey = (fileConfig.resend_api_key || process.env.RESEND_API_KEY || '').trim();
+  const resendFrom = (fileConfig.resend_from_email || process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev').trim();
 
-  const sendgridKey = (process.env.SENDGRID_API_KEY || fileConfig.sendgrid_api_key || '').trim();
-  const sendgridFrom = (process.env.SENDGRID_FROM_EMAIL || fileConfig.sendgrid_from_email || brevoFrom).trim();
+  const sendgridKey = (fileConfig.sendgrid_api_key || process.env.SENDGRID_API_KEY || '').trim();
+  const sendgridFrom = (fileConfig.sendgrid_from_email || process.env.SENDGRID_FROM_EMAIL || brevoFrom).trim();
 
-  const smtpHost = (process.env.SMTP_SERVER || process.env.SMTP_HOST || fileConfig.smtp_server || '').trim();
-  const smtpPort = Number(process.env.SMTP_PORT || fileConfig.smtp_port || 587);
-  const smtpUser = (process.env.SMTP_USER || fileConfig.smtp_user || '').trim();
-  const smtpPass = (process.env.SMTP_PASSWORD || process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || fileConfig.smtp_password || '').trim();
+  const smtpHost = (fileConfig.smtp_server || process.env.SMTP_SERVER || process.env.SMTP_HOST || '').trim();
+  const smtpPort = Number(fileConfig.smtp_port || process.env.SMTP_PORT || 587);
+  const smtpUser = (fileConfig.smtp_user || process.env.SMTP_USER || '').trim();
+  const smtpPass = (fileConfig.smtp_password || process.env.SMTP_PASSWORD || process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || '').trim();
 
   const senderName = (fileConfig.sender_name || 'Campus2Career Verification').trim();
 
   return {
+    provider,
     brevoKey,
     brevoFrom,
     resendKey,
@@ -55,6 +78,45 @@ function getActiveEmailConfig() {
     smtpPass,
     senderName
   };
+}
+
+async function checkBrevoKeyHealth(explicitKey) {
+  const cfg = getActiveEmailConfig();
+  const apiKey = normalizeBrevoKey(explicitKey || cfg.brevoKey || '');
+  if (!apiKey) {
+    return { active: false, configured: false, error: 'BREVO_API_KEY not configured' };
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch('https://api.brevo.com/v3/account', {
+      headers: { 'api-key': apiKey, 'Accept': 'application/json' },
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      const emailCredits = Array.isArray(data.plan) ? (data.plan.find(p => p.credits !== undefined)?.credits ?? null) : null;
+      return {
+        active: true,
+        configured: true,
+        accountEmail: data.email || cfg.brevoFrom,
+        credits: emailCredits
+      };
+    }
+    const rawMsg = data.message || `HTTP ${res.status}`;
+    const ipMatch = rawMsg.match(/unrecognised IP address\s+([0-9a-fA-F.:]+)/i);
+    return {
+      active: false,
+      configured: true,
+      status: res.status,
+      ipBlocked: Boolean(ipMatch),
+      blockedIp: ipMatch ? ipMatch[1] : null,
+      error: rawMsg
+    };
+  } catch (err) {
+    return { active: false, configured: true, error: err.message };
+  }
 }
 
 // Append sent/generated email to local outbox file for admin visibility and auditing
@@ -233,37 +295,49 @@ async function sendSendgridRaw({ to, subject, htmlContent, textContent, config }
   }
 }
 
-// Dispatch email across all configured transports in order of speed and reliability
+// Dispatch email across all configured transports, prioritizing preferred provider
 async function dispatchEmail({ to, subject, htmlContent, textContent }) {
   const cfg = getActiveEmailConfig();
   let lastError = null;
 
-  // 1. Resend
-  if (cfg.resendKey) {
-    const res = await sendResendRaw({ to, subject, htmlContent, textContent, config: cfg });
-    if (res.success) return { ...res, delivered: true };
-    lastError = res.error;
-  }
-
-  // 2. Direct SMTP / Nodemailer (e.g. Gmail App Password or custom SMTP)
-  if (cfg.smtpUser && cfg.smtpPass) {
-    const res = await sendSmtpRaw({ to, subject, htmlContent, textContent, config: cfg });
-    if (res.success) return { ...res, delivered: true };
-    lastError = res.error;
-  }
-
-  // 3. Brevo REST API
-  if (cfg.brevoKey) {
+  const tryBrevo = async () => {
+    if (!cfg.brevoKey) return null;
     const res = await sendBrevoRaw({ to, subject, htmlContent, textContent, config: cfg });
     if (res.success) return { ...res, delivered: true };
     lastError = res.error;
-  }
-
-  // 4. SendGrid
-  if (cfg.sendgridKey) {
+    return null;
+  };
+  const tryResend = async () => {
+    if (!cfg.resendKey) return null;
+    const res = await sendResendRaw({ to, subject, htmlContent, textContent, config: cfg });
+    if (res.success) return { ...res, delivered: true };
+    lastError = res.error;
+    return null;
+  };
+  const trySmtp = async () => {
+    if (!cfg.smtpUser || !cfg.smtpPass) return null;
+    const res = await sendSmtpRaw({ to, subject, htmlContent, textContent, config: cfg });
+    if (res.success) return { ...res, delivered: true };
+    lastError = res.error;
+    return null;
+  };
+  const trySendgrid = async () => {
+    if (!cfg.sendgridKey) return null;
     const res = await sendSendgridRaw({ to, subject, htmlContent, textContent, config: cfg });
     if (res.success) return { ...res, delivered: true };
     lastError = res.error;
+    return null;
+  };
+
+  const order = cfg.provider === 'smtp'
+    ? [trySmtp, tryBrevo, tryResend, trySendgrid]
+    : cfg.provider === 'resend'
+      ? [tryResend, tryBrevo, trySmtp, trySendgrid]
+      : [tryBrevo, tryResend, trySmtp, trySendgrid];
+
+  for (const runner of order) {
+    const out = await runner();
+    if (out) return out;
   }
 
   // If no transports are configured or all returned an error (e.g. Brevo key unauthorized)
@@ -489,10 +563,13 @@ async function sendInterviewInviteEmail({ to, candidateName, recruiterCompany, r
 }
 
 module.exports = {
+  normalizeBrevoKey,
   sendBrevoRaw,
   sendResendRaw,
   sendSmtpRaw,
   sendSendgridRaw,
+  dispatchEmail,
+  checkBrevoKeyHealth,
   sendVerificationEmail,
   sendInterviewInviteEmail,
   sendPasswordResetOtpEmail,

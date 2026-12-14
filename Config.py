@@ -30,8 +30,17 @@ class Config:
                 if api_key:
                     break
 
+        if api_key and not api_key.startswith("xkeysib-"):
+            try:
+                import base64, json
+                decoded = base64.b64decode(api_key).decode("utf-8")
+                if decoded.startswith("{"):
+                    api_key = json.loads(decoded).get("api_key", api_key)
+            except Exception:
+                pass
+
         return {
-            "BREVO_API_KEY": api_key or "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",
+            "BREVO_API_KEY": api_key,
             "BREVO_FROM_EMAIL": from_email or "campus2career7@gmail.com"
         }
 

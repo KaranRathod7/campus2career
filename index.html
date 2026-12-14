@@ -24278,15 +24278,22 @@ const defaultMarketReports = [
     async function checkAuthSession() {
       try {
         // Check for valid credentials strictly from the active session (/api/auth/me or /api/me)
+        let savedToken = null;
+        try {
+          savedToken = localStorage.getItem('c2c_session_token') || sessionStorage.getItem('c2c_session_token');
+        } catch (e) {}
+        const headers = { 'Accept': 'application/json' };
+        if (savedToken) headers['Authorization'] = `Bearer ${savedToken}`;
+
         let res = await fetch('/api/auth/me', {
           credentials: 'include',
-          headers: { 'Accept': 'application/json' }
+          headers
         }).catch(() => null);
 
         if (!res || !res.ok) {
           res = await fetch('/api/me', {
             credentials: 'include',
-            headers: { 'Accept': 'application/json' }
+            headers
           }).catch(() => null);
         }
 
@@ -24298,6 +24305,7 @@ const defaultMarketReports = [
             window.currentUser = appState.user;
             window.isLoggedIn = true;
             if (data.role) appState.activeRole = data.role;
+            else if (data.user.role) appState.activeRole = data.user.role;
             if (data.user.stream) appState.selectedStream = data.user.stream;
             if (data.user.active_domain) {
               appState.selectedPreset = data.user.active_domain;
@@ -24309,12 +24317,20 @@ const defaultMarketReports = [
             sessionStorage.setItem(STORAGE_KEY_USER, JSON.stringify(appState.user));
             localStorage.removeItem(STORAGE_KEY_USER);
             updateAuthUI();
-            if (typeof fetchStudentSkills === 'function') await fetchStudentSkills();
-            renderSkillLevelDiagram();
-            if (typeof fetchStudentAnalytics === 'function') fetchStudentAnalytics();
-            if (appState.user && appState.user.role !== 'recruiter' && !hasCompletedOnboarding(appState.user)) {
-              if (appState.activeScreen !== 'home') {
-                setTimeout(() => openOnboardingModal(appState.user.stream || appState.user.branch || null), 200);
+            if (appState.user && appState.user.role === 'recruiter') {
+              setRole('recruiter');
+              if (window.location.pathname.startsWith('/recruiter')) {
+                navigateTo('recruiter-candidates');
+              }
+            } else {
+              setRole('learner');
+              if (typeof fetchStudentSkills === 'function') await fetchStudentSkills();
+              renderSkillLevelDiagram();
+              if (typeof fetchStudentAnalytics === 'function') fetchStudentAnalytics();
+              if (appState.user && appState.user.role !== 'recruiter' && !hasCompletedOnboarding(appState.user)) {
+                if (appState.activeScreen !== 'home') {
+                  setTimeout(() => openOnboardingModal(appState.user.stream || appState.user.branch || null), 200);
+                }
               }
             }
             return;
@@ -24773,20 +24789,11 @@ const defaultMarketReports = [
       return true;
     }
 
-    function openRecruiterAuthModal() {
-      appState.authRole = 'recruiter';
-      openAuthModal('signin');
+    function openRecruiterAuthModal(mode = 'signin') {
+      openAuthModal(mode, 'recruiter');
       const modalTitle = document.getElementById('authModalTitle');
       if (modalTitle) modalTitle.innerText = "Recruiter Sign In / Sign Up";
-      const studentBtn = document.getElementById('authRole-student');
-      const recruiterBtn = document.getElementById('authRole-recruiter');
-      if (recruiterBtn) {
-        recruiterBtn.className = "py-2 rounded-lg bg-white text-slate-900 shadow-xs transition-all font-bold";
-      }
-      if (studentBtn) {
-        studentBtn.className = "py-2 rounded-lg text-slate-500 hover:text-slate-800 transition-all font-medium";
-      }
-      showAuthAlert("Recruiter Access Required: Only verified recruiters and talent acquisition leads can access candidate talent rosters and dispatch interview invitations.");
+      showAuthAlert("Recruiter Access: Sign in or create a Recruiter / Tech Lead account to access verified candidate rosters and dispatch interview invitations.");
     }
 
     function setRole(role) {
@@ -29771,12 +29778,15 @@ function onWizardBranchChanged(branchKey) {
       // Strict Role Separation: Desktop Recruiter vs Learner items
       const navRecruiterItems = document.getElementById('navRecruiterItems');
       const navLearnerItems = document.getElementById('navLearnerItems');
+      const roleBadge = document.getElementById('userPillRoleBadge');
       if (isRecruiter) {
         if (navRecruiterItems) navRecruiterItems.style.display = 'flex';
         if (navLearnerItems) navLearnerItems.style.display = 'none';
+        if (roleBadge) roleBadge.innerText = 'Recruiter';
       } else {
         if (navRecruiterItems) navRecruiterItems.style.display = 'none';
         if (navLearnerItems) navLearnerItems.style.display = 'flex';
+        if (roleBadge) roleBadge.innerText = 'Learner';
       }
 
       const navStreamContainer = document.getElementById('navStreamSelectorContainer');
@@ -30050,8 +30060,9 @@ function onWizardBranchChanged(branchKey) {
       showToast("Recruiter Demo Loaded: Dr. Vikram Kulkarni (Qualcomm Systems).");
     }
 
-    function openAuthModal(mode) {
+    function openAuthModal(mode, role = 'student') {
       appState.authMode = mode || 'signin';
+      appState.authRole = (role === 'recruiter') ? 'recruiter' : 'student';
       const modal = document.getElementById('authModal');
       if (modal) {
         modal.classList.remove('hidden');
@@ -30071,6 +30082,7 @@ function onWizardBranchChanged(branchKey) {
       if (passInput) passInput.value = '';
       if (codeInput) codeInput.value = '';
 
+      setAuthRole(appState.authRole);
       switchAuthTab(appState.authMode);
     }
 
@@ -30087,18 +30099,40 @@ function onWizardBranchChanged(branchKey) {
       }
     }
 
+    function updateAuthSubmitLabel() {
+      const submitBtn = document.getElementById('authSubmitBtn');
+      const emailInput = document.getElementById('authEmailInput');
+      const isSignUp = appState.authMode === 'signup';
+      const isRecruiter = appState.authRole === 'recruiter';
+      if (emailInput) {
+        emailInput.placeholder = isRecruiter ? "e.g. talent@company.com" : "e.g. aryan@college.edu";
+      }
+      if (submitBtn && !submitBtn.disabled) {
+        if (isSignUp) {
+          submitBtn.innerHTML = isRecruiter
+            ? `<span>Create Recruiter Account &amp; Verify &rarr;</span>`
+            : `<span>Create Account &amp; Start Diagnostic &rarr;</span>`;
+        } else {
+          submitBtn.innerHTML = isRecruiter
+            ? `<span>Log In to Recruiter Portal &rarr;</span>`
+            : `<span>Log In to Dashboard &rarr;</span>`;
+        }
+      }
+    }
+
     function setAuthRole(role) {
-      appState.authRole = role;
+      appState.authRole = (role === 'recruiter') ? 'recruiter' : 'student';
       const sBtn = document.getElementById('authRole-student');
       const rBtn = document.getElementById('authRole-recruiter');
 
-      if (role === 'student') {
+      if (appState.authRole === 'student') {
         if (sBtn) sBtn.className = "py-2 rounded-lg bg-white text-slate-900 shadow-xs transition-all font-semibold";
         if (rBtn) rBtn.className = "py-2 rounded-lg text-slate-500 hover:text-slate-800 transition-all font-medium";
       } else {
         if (rBtn) rBtn.className = "py-2 rounded-lg bg-white text-slate-900 shadow-xs transition-all font-semibold";
         if (sBtn) sBtn.className = "py-2 rounded-lg text-slate-500 hover:text-slate-800 transition-all font-medium";
       }
+      updateAuthSubmitLabel();
     }
 
     function renderNotifications() {
@@ -31369,6 +31403,10 @@ function onWizardBranchChanged(branchKey) {
 
     async function loadAdminSmtpConfig() {
       const badge = document.getElementById('adminSmtpStatusBadge');
+      const brevoBadge = document.getElementById('adminBrevoLiveBadge');
+      const brevoDesc = document.getElementById('adminBrevoLiveDesc');
+      const brevoKeyEl = document.getElementById('adminBrevoApiKey');
+      const brevoFromEl = document.getElementById('adminBrevoFromEmail');
       const serverEl = document.getElementById('adminSmtpServer');
       const portEl = document.getElementById('adminSmtpPort');
       const userEl = document.getElementById('adminSmtpUser');
@@ -31382,20 +31420,46 @@ function onWizardBranchChanged(branchKey) {
         if (res.ok) {
           const data = await res.json();
           if (data.config) {
+            if (brevoFromEl && data.config.brevo_from_email) brevoFromEl.value = data.config.brevo_from_email;
+            if (brevoKeyEl) {
+              brevoKeyEl.value = '';
+              brevoKeyEl.placeholder = data.config.has_brevo_key
+                ? (data.config.brevo_active ? `${data.config.brevo_key_masked || 'xkeysib-...'} (Active)` : `${data.config.brevo_key_masked || 'xkeysib-...'} (Disabled - Paste new key)`)
+                : "Paste Brevo v3 API key (xkeysib-...)";
+            }
             if (serverEl && data.config.smtp_server) serverEl.value = data.config.smtp_server;
             if (portEl && data.config.smtp_port) portEl.value = data.config.smtp_port;
             if (senderNameEl && data.config.sender_name) senderNameEl.value = data.config.sender_name;
             if (senderEmailEl && data.config.sender_email) senderEmailEl.value = data.config.sender_email;
             if (userEl && data.config.smtp_user) userEl.value = data.config.smtp_user;
-            if (passEl && data.config.has_password) passEl.placeholder = "•••••••••••••••• (App Password Configured)";
+            if (passEl) {
+              passEl.value = '';
+              passEl.placeholder = data.config.has_password ? "•••••••••••••••• (App Password Configured)" : "Enter 16-char Gmail App Password";
+            }
+
+            if (brevoBadge) {
+              if (data.config.brevo_active) {
+                brevoBadge.innerText = `✓ ${data.config.brevo_status || 'Active (300 Free/Day)'}`;
+                brevoBadge.className = "px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300";
+              } else {
+                brevoBadge.innerText = `⚠ ${data.config.brevo_status || 'Key Required'}`;
+                brevoBadge.className = "px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300";
+              }
+            }
+            if (brevoDesc) {
+              const senderText = data.config.brevo_from_email || 'campus2career7@gmail.com';
+              brevoDesc.innerHTML = data.config.brevo_active
+                ? `Verified Sender: <code class="px-1.5 py-0.5 rounded bg-teal-100/70 dark:bg-teal-900/60 font-mono font-bold text-teal-900 dark:text-teal-200">${senderText}</code> &bull; Live transactional email dispatch over HTTPS (Port 443) is verified and ready.`
+                : `Sender: <code class="px-1.5 py-0.5 rounded bg-amber-100/70 dark:bg-amber-900/60 font-mono font-bold">${senderText}</code> &bull; Brevo status: <strong>${data.config.brevo_status || 'API key needs activation'}</strong>. Paste an active Brevo API key below (or configure a Gmail App Password) and click Save.`;
+            }
 
             if (badge) {
               if (data.config.brevo_active) {
                 badge.innerText = "✓ Brevo Active";
                 badge.className = "ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300";
               } else if (data.config.smtp_user && data.config.has_password) {
-                badge.innerText = "Active";
-                badge.className = "ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300";
+                badge.innerText = "✓ SMTP Active";
+                badge.className = "ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300";
               } else {
                 badge.innerText = "Setup Needed";
                 badge.className = "ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300";
@@ -31413,21 +31477,26 @@ function onWizardBranchChanged(branchKey) {
 
     async function saveAdminSmtpSettings(testRecipient = null) {
       const feedbackEl = document.getElementById('adminSmtpFeedback');
+      const brevoApiKey = document.getElementById('adminBrevoApiKey')?.value.trim() || '';
+      const brevoFromEmail = document.getElementById('adminBrevoFromEmail')?.value.trim() || 'campus2career7@gmail.com';
       const smtpServer = document.getElementById('adminSmtpServer')?.value.trim() || 'smtp.gmail.com';
       const smtpPort = document.getElementById('adminSmtpPort')?.value.trim() || '587';
       const senderName = document.getElementById('adminSmtpSenderName')?.value.trim() || 'Campus2Career Verification';
-      const senderEmail = document.getElementById('adminSmtpSenderEmail')?.value.trim() || 'verify@campus2career.org';
+      const senderEmail = document.getElementById('adminSmtpSenderEmail')?.value.trim() || brevoFromEmail;
       const smtpUser = document.getElementById('adminSmtpUser')?.value.trim() || '';
       const smtpPass = document.getElementById('adminSmtpPass')?.value.trim() || '';
 
       const payload = {
+        provider: (smtpPass && !brevoApiKey) ? 'smtp' : 'brevo',
+        brevo_from_email: brevoFromEmail,
         smtp_enabled: true,
         smtp_server: smtpServer,
-        smtp_port: parseInt(smtpPort),
+        smtp_port: parseInt(smtpPort, 10) || 587,
         smtp_user: smtpUser,
         sender_name: senderName,
-        sender_email: senderEmail || smtpUser
+        sender_email: senderEmail || smtpUser || brevoFromEmail
       };
+      if (brevoApiKey) payload.brevo_api_key = brevoApiKey;
       if (smtpPass) payload.smtp_password = smtpPass;
       if (testRecipient) payload.test_email = testRecipient;
 
@@ -31438,24 +31507,42 @@ function onWizardBranchChanged(branchKey) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        if (res.ok) {
-          const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
           if (testRecipient && feedbackEl) {
             feedbackEl.classList.remove('hidden');
             if (data.test_result && data.test_result.delivered) {
+              const prov = (data.test_result.provider || 'email').toUpperCase();
               feedbackEl.className = "p-3 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-300";
-              feedbackEl.innerText = `✓ Test email successfully delivered to ${testRecipient}! Gmail SMTP is 100% active.`;
+              feedbackEl.innerText = `✓ Test email successfully delivered to ${testRecipient} via ${prov}!`;
+              showToast(`Test email delivered to ${testRecipient}!`);
             } else {
               feedbackEl.className = "p-3 rounded-xl text-xs font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300";
-              feedbackEl.innerText = `SMTP Notice: ${data.test_result ? data.test_result.info : 'Could not reach SMTP relay. Check App Password.'}`;
+              feedbackEl.innerText = `Email Notice: ${data.test_result ? data.test_result.info : 'Check your Brevo API key or Gmail App Password.'}`;
+              showToast("Email delivery test failed — check credentials.");
             }
           } else {
-            showToast("✓ Gmail SMTP settings saved successfully!");
+            if (feedbackEl) {
+              feedbackEl.classList.remove('hidden');
+              feedbackEl.className = data.brevo_active
+                ? "p-3 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-300"
+                : "p-3 rounded-xl text-xs font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300";
+              feedbackEl.innerText = data.brevo_active
+                ? "✓ Settings saved and Brevo API verified active!"
+                : `Settings saved. Brevo status: ${data.brevo_status || 'Check API key or Gmail App Password'}`;
+            }
+            showToast("✓ Email engine settings saved!");
           }
           loadAdminSmtpConfig();
+        } else {
+          if (feedbackEl) {
+            feedbackEl.classList.remove('hidden');
+            feedbackEl.className = "p-3 rounded-xl text-xs font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300 border border-rose-300";
+            feedbackEl.innerText = `Error saving configuration: ${data.error || 'Server error'}`;
+          }
         }
       } catch (e) {
-        showToast("Error connecting to server.py SMTP gateway.");
+        showToast("Error connecting to email configuration API.");
       }
     }
 
@@ -31675,14 +31762,14 @@ function onWizardBranchChanged(branchKey) {
         if (modalTitle) modalTitle.innerText = "Create Your Account";
         if (nameField) nameField.classList.remove('hidden');
         if (usernameField) usernameField.classList.remove('hidden');
-        if (submitBtn) submitBtn.innerHTML = `<span>Create Account &amp; Start Diagnostic &rarr;</span>`;
+        updateAuthSubmitLabel();
       } else {
         if (inTab) inTab.className = "py-2.5 rounded-lg bg-[#008080] text-white shadow-xs transition-all font-bold";
         if (upTab) upTab.className = "py-2.5 rounded-lg text-slate-600 hover:text-slate-900 transition-all font-semibold";
         if (modalTitle) modalTitle.innerText = "Log In to Campus2Career";
         if (nameField) nameField.classList.add('hidden');
         if (usernameField) usernameField.classList.add('hidden');
-        if (submitBtn) submitBtn.innerHTML = `<span>Log In to Dashboard &rarr;</span>`;
+        updateAuthSubmitLabel();
 
         // Check active brute-force security lockout
         const lockoutUntil = parseInt(localStorage.getItem('c2c_login_lockout_until') || '0', 10);
@@ -31932,6 +32019,12 @@ function onWizardBranchChanged(branchKey) {
           };
 
           saveStateToStorage();
+          if (data.token) {
+            try {
+              localStorage.setItem('c2c_session_token', data.token);
+              sessionStorage.setItem('c2c_session_token', data.token);
+            } catch (e) {}
+          }
           updateAuthUI();
           closeAuthModal();
 
@@ -32046,7 +32139,7 @@ function onWizardBranchChanged(branchKey) {
 
           if (submitBtn) {
             submitBtn.disabled = false;
-            submitBtn.innerHTML = `<span>Create Account &amp; Start Diagnostic &rarr;</span>`;
+            updateAuthSubmitLabel();
           }
 
           if (!res.ok || !data.success) {
@@ -32102,17 +32195,17 @@ function onWizardBranchChanged(branchKey) {
             setTimeout(() => codeInput.focus(), 100);
           }
 
-          if (codeInput) {
-            codeInput.value = '';
-            setTimeout(() => codeInput.focus(), 100);
+          if (data.localFallback && data.fallbackPin) {
+            showVerifyAlert(`Local Dev Mode (Email delivery offline): Enter verification PIN <strong class="font-mono text-sm tracking-widest">${data.fallbackPin}</strong>`, true);
+            showToast(`Account created! Use local PIN: ${data.fallbackPin}`);
+          } else {
+            showToast(`Verification code sent to ${email}! Check your inbox.`);
           }
-          if (verifyAlertEl) verifyAlertEl.classList.add('hidden');
-          showToast(`Verification code sent to ${email}! Check your inbox.`);
           startVerificationPolling(email);
         } catch (err) {
           if (submitBtn) {
             submitBtn.disabled = false;
-            submitBtn.innerHTML = `<span>Create Account &amp; Start Diagnostic &rarr;</span>`;
+            updateAuthSubmitLabel();
           }
           showAuthAlert("Network connection error: " + err.message);
           triggerAlertShake('authStatusAlert');
@@ -32156,7 +32249,7 @@ function onWizardBranchChanged(branchKey) {
 
           if (submitBtn) {
             submitBtn.disabled = false;
-            submitBtn.innerHTML = `<span>Log In to Dashboard &rarr;</span>`;
+            updateAuthSubmitLabel();
           }
 
           if (res.status === 429) {
@@ -32230,6 +32323,12 @@ function onWizardBranchChanged(branchKey) {
           };
 
           saveStateToStorage();
+          if (data.token) {
+            try {
+              localStorage.setItem('c2c_session_token', data.token);
+              sessionStorage.setItem('c2c_session_token', data.token);
+            } catch (e) {}
+          }
           updateAuthUI();
           closeAuthModal();
 
@@ -32261,7 +32360,7 @@ function onWizardBranchChanged(branchKey) {
         } catch (err) {
           if (submitBtn) {
             submitBtn.disabled = false;
-            submitBtn.innerHTML = `<span>Log In to Dashboard &rarr;</span>`;
+            updateAuthSubmitLabel();
           }
           showAuthAlert("Login service communication error: " + err.message);
           triggerAlertShake('authStatusAlert');
@@ -32287,9 +32386,9 @@ function onWizardBranchChanged(branchKey) {
       if (fallbackEmail) {
         pendingRegistrationUser = {
           email: fallbackEmail,
-          name: document.getElementById('authNameInput')?.value?.trim() || 'Student',
+          name: document.getElementById('authNameInput')?.value?.trim() || 'User',
           username: document.getElementById('authUsernameInput')?.value?.trim() || fallbackEmail.split('@')[0],
-          role: 'learner',
+          role: (appState.authRole === 'recruiter') ? 'recruiter' : 'learner',
           stream: 'it'
         };
         return pendingRegistrationUser;
@@ -32428,9 +32527,6 @@ function onWizardBranchChanged(branchKey) {
         updateAuthUI();
         closeAuthModal();
 
-        if (typeof fetchStudentSkills === 'function') fetchStudentSkills();
-        if (typeof fetchStudentAnalytics === 'function') fetchStudentAnalytics();
-
         showToast(`✓ Account verified! Welcome to Campus2Career, ${verifiedUser.name}!`);
 
         if (verifiedUser.role === 'recruiter') {
@@ -32438,6 +32534,8 @@ function onWizardBranchChanged(branchKey) {
           navigateTo('recruiter-candidates');
         } else {
           setRole('learner');
+          if (typeof fetchStudentSkills === 'function') fetchStudentSkills();
+          if (typeof fetchStudentAnalytics === 'function') fetchStudentAnalytics();
           // For newly verified student, always open onboarding modal immediately
           openOnboardingModal(verifiedUser.stream || verifiedUser.branch || null);
         }
@@ -32496,7 +32594,12 @@ function onWizardBranchChanged(branchKey) {
           }
           const verifyAlertEl = document.getElementById('authVerifyAlert');
           if (verifyAlertEl) verifyAlertEl.classList.add('hidden');
-          showToast("✓ New 6-digit code dispatched! Check your Inbox and Spam/Junk folder.");
+          if (data.localFallback && data.fallbackPin) {
+            showVerifyAlert(`Local Dev Mode (Email delivery offline): Enter verification PIN <strong class="font-mono text-sm tracking-widest">${data.fallbackPin}</strong>`, true);
+            showToast(`New local verification PIN: ${data.fallbackPin}`);
+          } else {
+            showToast("✓ New 6-digit code dispatched! Check your Inbox and Spam/Junk folder.");
+          }
           
           // Start 30-second cooldown
           resendCooldownSeconds = 30;
@@ -32533,123 +32636,7 @@ function onWizardBranchChanged(branchKey) {
       }
     }
 
-    // SOVEREIGN ADMIN SMTP RELAY CONFIGURATION
-    async function loadAdminSmtpConfig() {
-      const badge = document.getElementById('adminSmtpStatusBadge');
-      const userEl = document.getElementById('adminSmtpUser');
-      const senderNameEl = document.getElementById('adminSmtpSenderName');
-      const senderEmailEl = document.getElementById('adminSmtpSenderEmail');
-      const passEl = document.getElementById('adminSmtpPass');
-
-      const origin = (window.location.origin && window.location.origin.startsWith('http')) ? window.location.origin : 'http://localhost:8000';
-      try {
-        const res = await fetch(origin + '/api/smtp-config');
-        if (res.ok) {
-          const data = await res.json();
-          if (data.config) {
-            if (senderNameEl && data.config.sender_name) senderNameEl.value = data.config.sender_name;
-            if (senderEmailEl && data.config.sender_email) senderEmailEl.value = data.config.sender_email;
-            if (userEl && data.config.smtp_user) userEl.value = data.config.smtp_user;
-            if (passEl && data.config.has_password) passEl.placeholder = "•••••••••••••••• (Configured)";
-
-            if (badge) {
-              if (data.config.smtp_user && data.config.has_password) {
-                badge.innerText = "✓ Gmail SMTP Active";
-                badge.className = "px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800";
-              } else {
-                badge.innerText = "⚠ SMTP Setup Required";
-                badge.className = "px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800";
-              }
-            }
-          }
-        }
-      } catch (e) {
-        if (badge) {
-          badge.innerText = "Local Daemon Standby";
-          badge.className = "px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300 dark:border-slate-700";
-        }
-      }
-    }
-
-    async function saveAdminSmtpSettings(testRecipient = null) {
-      const feedbackEl = document.getElementById('adminSmtpFeedback');
-      const senderName = document.getElementById('adminSmtpSenderName')?.value.trim() || 'Campus2Career Verification';
-      const senderEmail = document.getElementById('adminSmtpSenderEmail')?.value.trim() || 'verify@campus2career.org';
-      const smtpUser = document.getElementById('adminSmtpUser')?.value.trim() || '';
-      const smtpPass = document.getElementById('adminSmtpPass')?.value.trim() || '';
-
-      const payload = {
-        smtp_enabled: true,
-        smtp_server: 'smtp.gmail.com',
-        smtp_port: 587,
-        sender_name: senderName,
-        sender_email: senderEmail,
-        smtp_user: smtpUser
-      };
-      if (smtpPass) payload.smtp_password = smtpPass;
-      if (testRecipient) payload.test_email = testRecipient;
-
-      const origin = (window.location.origin && window.location.origin.startsWith('http')) ? window.location.origin : 'http://localhost:8000';
-      try {
-        const res = await fetch(origin + '/api/smtp-config', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        const data = await res.json();
-        if (data.success) {
-          if (testRecipient) {
-            if (data.test_result && data.test_result.delivered) {
-              if (feedbackEl) {
-                const prov = (data.test_result && data.test_result.provider) ? data.test_result.provider.toUpperCase() : 'BREVO';
-                feedbackEl.innerText = `✓ Real test email dispatched successfully to ${testRecipient} via ${prov}!`;
-                feedbackEl.className = "text-xs p-2.5 rounded-xl font-bold bg-emerald-50 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800";
-                feedbackEl.classList.remove('hidden');
-              }
-              showToast(`Test email delivered to ${testRecipient}!`);
-            } else {
-              const errMsg = data.test_result ? data.test_result.info : "Delivery error";
-              if (feedbackEl) {
-                feedbackEl.innerText = `⚠ SMTP delivery test note: ${errMsg}`;
-                feedbackEl.className = "text-xs p-2.5 rounded-xl font-bold bg-amber-50 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800";
-                feedbackEl.classList.remove('hidden');
-              }
-              showToast("SMTP test note: verify App Password");
-            }
-          } else {
-            if (feedbackEl) {
-              feedbackEl.innerText = "✓ SMTP Settings saved successfully!";
-              feedbackEl.className = "text-xs p-2.5 rounded-xl font-bold bg-emerald-50 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800";
-              feedbackEl.classList.remove('hidden');
-            }
-            showToast("SMTP configuration saved.");
-          }
-          loadAdminSmtpConfig();
-        } else {
-          if (feedbackEl) {
-            feedbackEl.innerText = `Error saving configuration: ${data.error || 'Server error'}`;
-            feedbackEl.className = "text-xs p-2.5 rounded-xl font-bold bg-rose-50 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800";
-            feedbackEl.classList.remove('hidden');
-          }
-        }
-      } catch (err) {
-        if (feedbackEl) {
-          feedbackEl.innerText = `Could not connect to backend server: ${err.message}`;
-          feedbackEl.className = "text-xs p-2.5 rounded-xl font-bold bg-rose-50 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800";
-          feedbackEl.classList.remove('hidden');
-        }
-      }
-    }
-
-    function sendAdminTestEmail() {
-      const recipientInput = document.getElementById('adminSmtpTestRecipient');
-      const recipient = recipientInput ? recipientInput.value.trim() : '';
-      if (!recipient || !recipient.includes('@')) {
-        showToast("Please enter a valid recipient email (e.g. theyareop@gmail.com).");
-        return;
-      }
-      saveAdminSmtpSettings(recipient);
-    }
+    // Duplicate legacy SMTP relay functions removed — unified above.
 
     let verificationPollInterval = null;
 
@@ -32686,6 +32673,12 @@ function onWizardBranchChanged(branchKey) {
             appState.selectedStream = normalizeStreamKey(verifiedUser.stream || verifiedUser.branch || 'it');
             appState.activeRole = verifiedUser.role || 'learner';
             saveStateToStorage();
+            if (data.token) {
+              try {
+                localStorage.setItem('c2c_session_token', data.token);
+                sessionStorage.setItem('c2c_session_token', data.token);
+              } catch (e) {}
+            }
             updateAuthUI();
             closeAuthModal();
 
@@ -32795,6 +32788,12 @@ function onWizardBranchChanged(branchKey) {
               appState.activeRole = data.user.role || 'learner';
               deviceBVerifiedTargetUser = data.user;
               saveStateToStorage();
+              if (data.token) {
+                try {
+                  localStorage.setItem('c2c_session_token', data.token);
+                  sessionStorage.setItem('c2c_session_token', data.token);
+                } catch (e) {}
+              }
               updateAuthUI();
               closeAuthModal();
 
@@ -33992,17 +33991,33 @@ function onWizardBranchChanged(branchKey) {
 
         <!-- PANE 4: EMAIL DISPATCH & SMTP SETUP -->
         <div id="adminPane-smtp" class="hidden space-y-5 max-w-3xl">
-          <!-- Brevo Transactional Email Active Banner -->
+          <!-- Brevo Transactional Email Status & Config -->
           <div class="p-4 bg-teal-50 dark:bg-teal-950/40 rounded-2xl border border-teal-200 dark:border-teal-800 text-xs text-teal-950 dark:text-teal-200 leading-relaxed flex items-start space-x-3">
             <i class="fa-solid fa-bolt-lightning text-teal-600 dark:text-teal-400 mt-0.5 text-base shrink-0"></i>
             <div class="flex-1 space-y-1">
-              <div class="flex items-center justify-between">
+              <div class="flex items-center justify-between flex-wrap gap-2">
                 <strong class="text-teal-900 dark:text-teal-100 font-bold">Brevo Cloud Transactional Email Engine:</strong>
-                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300">✓ Active (300 Free Emails/Day)</span>
+                <span id="adminBrevoLiveBadge" class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-300">Checking status...</span>
               </div>
-              <p class="text-slate-600 dark:text-slate-300">
-                Verified Sender: <code class="px-1.5 py-0.5 rounded bg-teal-100/70 dark:bg-teal-900/60 font-mono font-bold text-teal-900 dark:text-teal-200">campus2career7@gmail.com</code> &bull; All transactional verification and password reset emails are delivered in real time via Brevo REST API over HTTPS (Port 443) on all cloud hosts (Vercel, Render) and local environments with zero port blocking.
+              <p id="adminBrevoLiveDesc" class="text-slate-600 dark:text-slate-300">
+                Verified Sender: <code class="px-1.5 py-0.5 rounded bg-teal-100/70 dark:bg-teal-900/60 font-mono font-bold text-teal-900 dark:text-teal-200">campus2career7@gmail.com</code> &bull; Delivers transactional verification codes over HTTPS (Port 443).
               </p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200 dark:border-slate-800">
+            <div class="space-y-1">
+              <label class="block text-xs font-bold text-slate-700 dark:text-slate-300">Brevo v3 API Key (<a href="https://app.brevo.com/settings/keys/api" target="_blank" class="text-[#008080] underline">Get / Regenerate Key</a>)</label>
+              <div class="relative">
+                <input type="password" id="adminBrevoApiKey" placeholder="Paste Brevo v3 API key (xkeysib-...)" class="w-full text-xs p-2.5 pr-9 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-mono">
+                <button type="button" onclick="togglePasswordVisibility('adminBrevoApiKey', 'adminBrevoKeyEye')" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1">
+                  <i id="adminBrevoKeyEye" class="fa-solid fa-eye text-xs"></i>
+                </button>
+              </div>
+            </div>
+            <div class="space-y-1">
+              <label class="block text-xs font-bold text-slate-700 dark:text-slate-300">Brevo Verified Sender Email</label>
+              <input type="email" id="adminBrevoFromEmail" value="campus2career7@gmail.com" placeholder="campus2career7@gmail.com" class="w-full text-xs p-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-mono">
             </div>
           </div>
 

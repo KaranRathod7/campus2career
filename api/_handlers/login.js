@@ -50,10 +50,13 @@ module.exports = async (req, res) => {
       });
     }
 
-    // 2. Fetch user
+    // 2. Fetch user (by email, with username fallback)
     let user;
     try {
       user = await db.getUserByEmail(normalizedEmail);
+      if (!user && !normalizedEmail.includes('@')) {
+        user = await db.getUserByUsername(normalizedEmail);
+      }
     } catch (err) {
       console.error('[DB Login Lookup Error]:', err.message, err.detail);
       return res.status(500).json({ success: false, error: 'Unable to process login at this time. Please try again later.' });
@@ -83,7 +86,7 @@ module.exports = async (req, res) => {
     }
 
     // 3. Compare password
-    const isMatch = await bcrypt.compare(cleanPassword, user.password_hash);
+    const isMatch = user.password_hash ? await bcrypt.compare(cleanPassword, user.password_hash) : false;
     if (!isMatch) {
       const failed = await db.recordFailedAttempt(ip, normalizedEmail);
       db.recordLoginAttempt({
@@ -125,8 +128,9 @@ module.exports = async (req, res) => {
         success: false,
         needs_verification: true,
         needsVerification: true,
+        role: user.role || 'learner',
         error: 'Your email address has not been verified yet. Please check your email for the 6-digit confirmation code.',
-        email: normalizedEmail
+        email: user.email || normalizedEmail
       });
     }
     // 6. Role-based routing target & JWT session issuance

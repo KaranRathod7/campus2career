@@ -423,6 +423,27 @@ async function ensureSchema() {
 
   schemaPromise = (async () => {
     try {
+      // Fast-path: check if core auth tables already exist so cold starts take ~50ms instead of running 40 DDLs
+      try {
+        const fastRes = await p.query(`
+          SELECT
+            to_regclass('public.users') AS u,
+            to_regclass('public.pending_verifications') AS pv,
+            to_regclass('public.login_rate_limits') AS lr,
+            to_regclass('public.login_attempts') AS la
+        `);
+        const row = fastRes.rows && fastRes.rows[0];
+        if (row && row.u && row.pv && row.lr && row.la) {
+          await p.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS username VARCHAR(100);').catch(() => {});
+          await p.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INT DEFAULT 1;').catch(() => {});
+          schemaInitialized = true;
+          return;
+        }
+      } catch (fastErr) {
+        console.warn('[Campus2Career DB] Fast schema check notice:', fastErr.message);
+        throw fastErr;
+      }
+
       // 1. Extension (safe ignore if restricted/already installed)
       try {
         await p.query('CREATE EXTENSION IF NOT EXISTS "pgcrypto";');
@@ -723,7 +744,7 @@ async function ensureSchema() {
       try {
         await p.query(`
           CREATE OR REPLACE FUNCTION trg_update_student_skill_progress()
-          RETURNS TRIGGER AS $
+          RETURNS TRIGGER AS \$\$
           DECLARE
             v_base_percentage NUMERIC(5,2) := 35;
             v_diag_score INT := 0;
@@ -807,7 +828,7 @@ async function ensureSchema() {
 
             RETURN NEW;
           END;
-          $ LANGUAGE plpgsql;
+          \$\$ LANGUAGE plpgsql;
 
           DROP TRIGGER IF EXISTS trg_after_test_attempt_insert ON student_test_attempts;
           CREATE TRIGGER trg_after_test_attempt_insert
@@ -937,21 +958,14 @@ async function query(text, params = []) {
 
 // Helper DB API methods
 const db = {
+  getSupabaseClient,
   // Query execution
   query,
 
   // Users
   async getUserByEmail(email) {
     const normalized = (email || '').trim().toLowerCase();
-    const supabase = getSupabaseClient();
-    if (supabase) {
-      try {
-        const { data, error } = await supabase.from('users').select('*').ilike('email', normalized).maybeSingle();
-        if (data && !error) return data;
-      } catch (supaErr) {
-        console.warn('[Campus2Career DB] Supabase getUserByEmail error:', supaErr.message);
-      }
-    }
+    if (!normalized) return null;
     const p = initPool();
     if (p) {
       try {
@@ -964,14 +978,20 @@ const db = {
       } catch (err) {
         console.error('[Campus2Career DB] Cloud getUserByEmail error:', err.message, err.detail || '');
         lastDbError = err.message;
-        throw err;
       }
     }
-    if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
-      throw new Error('Database pool not connected: Missing POSTGRES_URL or DATABASE_URL environment variable on server.');
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase.from('users').select('*').ilike('email', normalized).maybeSingle();
+        if (!error) return data || null;
+        console.warn('[Campus2Career DB] Supabase getUserByEmail error:', error.message);
+      } catch (supaErr) {
+        console.warn('[Campus2Career DB] Supabase getUserByEmail error:', supaErr.message);
+      }
     }
     const store = getLocalStore();
-    return (store.users || []).find(u => u.email.toLowerCase() === normalized) || null;
+    return (store.users || []).find(u => u.email && u.email.toLowerCase() === normalized) || null;
   },
 
   async getUserByUsername(username) {
@@ -988,6 +1008,15 @@ const db = {
         return res.rows[0] || null;
       } catch (err) {
         console.warn('[Campus2Career DB] Cloud getUserByUsername notice:', err.message);
+      }
+    }
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase.from('users').select('*').ilike('username', normalized).maybeSingle();
+        if (!error) return data || null;
+      } catch (supaErr) {
+        console.warn('[Campus2Career DB] Supabase getUserByUsername error:', supaErr.message);
       }
     }
     const store = getLocalStore();
@@ -1009,6 +1038,13 @@ const db = {
       } catch (err) {
         console.warn('[Campus2Career DB] Cloud getUserById notice:', err.message);
       }
+    }
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase.from('users').select('*').eq('id', cleanId).maybeSingle();
+        if (!error) return data || null;
+      } catch (supaErr) {}
     }
     const store = getLocalStore();
     return (store.users || []).find(u => u.id === id || String(u.id) === cleanId) || null;
@@ -1040,6 +1076,8 @@ const db = {
     const normalized = (email || '').trim().toLowerCase();
     const cleanName = (name || '').trim();
     const cleanUsername = (username || '').trim().toLowerCase() || normalized.split('@')[0];
+    const cleanRole = (role === 'recruiter' || role === 'admin') ? role : 'learner';
+    const cleanStream = stream || 'IT';
     const p = initPool();
     if (p) {
       try {
@@ -1048,7 +1086,7 @@ const db = {
           `INSERT INTO users (name, username, email, password_hash, role, stream, is_verified)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING *`,
-          [cleanName, cleanUsername, normalized, password_hash, role || 'learner', stream || 'IT', is_verified]
+          [cleanName, cleanUsername, normalized, password_hash, cleanRole, cleanStream, is_verified]
         );
         if (!res.rows || !res.rows[0]) {
           throw new Error('Database INSERT INTO users returned no row.');
@@ -1057,11 +1095,29 @@ const db = {
       } catch (err) {
         console.error('[DB Insert Error]:', err.message, err.detail || '');
         lastDbError = err.message;
-        throw err;
+        if (err.code === '23505' || (err.message && err.message.toLowerCase().includes('unique'))) {
+          throw err;
+        }
       }
     }
-    if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
-      throw new Error('Database pool not connected: Missing POSTGRES_URL or DATABASE_URL environment variable on server.');
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('users')
+          .insert([{ name: cleanName, username: cleanUsername, email: normalized, password_hash, role: cleanRole, stream: cleanStream, is_verified }])
+          .select()
+          .single();
+        if (!error && data) return data;
+        if (error) {
+          console.error('[DB Supabase Insert Error]:', error.message);
+          if (error.message && error.message.toLowerCase().includes('duplicate')) {
+            throw new Error(`unique constraint: ${error.message}`);
+          }
+        }
+      } catch (supaErr) {
+        if (supaErr.message && supaErr.message.includes('unique')) throw supaErr;
+      }
     }
     const store = getLocalStore();
     const newUser = {
@@ -1070,8 +1126,8 @@ const db = {
       username: cleanUsername,
       email: normalized,
       password_hash,
-      role: role || 'learner',
-      stream: stream || 'IT',
+      role: cleanRole,
+      stream: cleanStream,
       is_verified,
       created_at: new Date().toISOString()
     };
@@ -1080,10 +1136,66 @@ const db = {
     return newUser;
   },
 
+  async updateUnverifiedUser({ name, username, email, password_hash, role, stream }) {
+    const normalized = (email || '').trim().toLowerCase();
+    const cleanName = (name || '').trim();
+    const cleanUsername = (username || '').trim().toLowerCase() || normalized.split('@')[0];
+    const cleanRole = (role === 'recruiter' || role === 'admin') ? role : 'learner';
+    const cleanStream = stream || 'IT';
+    const p = initPool();
+    if (p) {
+      try {
+        await ensureSchema();
+        const res = await p.query(
+          `UPDATE users
+           SET name = COALESCE($1, name),
+               username = COALESCE($2, username),
+               password_hash = $3,
+               role = $4,
+               stream = $5,
+               updated_at = NOW()
+           WHERE LOWER(TRIM(email)) = LOWER(TRIM($6)) AND is_verified = FALSE
+           RETURNING *`,
+          [cleanName || null, cleanUsername || null, password_hash, cleanRole, cleanStream, normalized]
+        );
+        if (res.rows && res.rows[0]) return res.rows[0];
+      } catch (err) {
+        console.warn('[DB updateUnverifiedUser Warning]:', err.message);
+      }
+    }
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('users')
+          .update({ name: cleanName, username: cleanUsername, password_hash, role: cleanRole, stream: cleanStream })
+          .ilike('email', normalized)
+          .eq('is_verified', false)
+          .select()
+          .maybeSingle();
+        if (!error && data) return data;
+      } catch (supaErr) {}
+    }
+    const store = getLocalStore();
+    const u = (store.users || []).find(usr => usr.email && usr.email.toLowerCase() === normalized && !usr.is_verified);
+    if (u) {
+      if (cleanName) u.name = cleanName;
+      if (cleanUsername) u.username = cleanUsername;
+      u.password_hash = password_hash;
+      u.role = cleanRole;
+      u.stream = cleanStream;
+      saveLocalStore(store);
+      return u;
+    }
+    return null;
+  },
+
   async upsertUser({ name, username, email, password_hash, role, stream, is_verified = false }) {
     const normalized = (email || '').trim().toLowerCase();
     const cleanName = (name || '').trim();
     const cleanUsername = (username || '').trim().toLowerCase() || normalized.split('@')[0];
+    const cleanRole = (role === 'recruiter' || role === 'admin') ? role : 'learner';
+    const cleanStream = stream || 'IT';
     const p = initPool();
     if (p) {
       try {
@@ -1099,7 +1211,7 @@ const db = {
                stream = EXCLUDED.stream,
                is_verified = EXCLUDED.is_verified
            RETURNING *`,
-          [cleanName, cleanUsername, normalized, password_hash, role || 'learner', stream || 'IT', is_verified]
+          [cleanName, cleanUsername, normalized, password_hash, cleanRole, cleanStream, is_verified]
         );
         if (!res.rows || !res.rows[0]) {
           throw new Error('Database UPSERT INTO users returned no row.');
@@ -1108,11 +1220,18 @@ const db = {
       } catch (err) {
         console.error('[DB Upsert Error]:', err.message, err.detail || '');
         lastDbError = err.message;
-        throw err;
       }
     }
-    if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
-      throw new Error('Database pool not connected: Missing POSTGRES_URL or DATABASE_URL environment variable on server.');
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('users')
+          .upsert([{ name: cleanName, username: cleanUsername, email: normalized, password_hash, role: cleanRole, stream: cleanStream, is_verified }], { onConflict: 'email' })
+          .select()
+          .single();
+        if (!error && data) return data;
+      } catch (supaErr) {}
     }
     const store = getLocalStore();
     let u = store.users.find(usr => usr.email.toLowerCase() === normalized);
@@ -1120,8 +1239,8 @@ const db = {
       u.name = cleanName;
       u.username = cleanUsername;
       u.password_hash = password_hash;
-      u.role = role || 'learner';
-      u.stream = stream || 'IT';
+      u.role = cleanRole;
+      u.stream = cleanStream;
       u.is_verified = is_verified;
     } else {
       u = {
@@ -1130,8 +1249,8 @@ const db = {
         username: cleanUsername,
         email: normalized,
         password_hash,
-        role: role || 'learner',
-        stream: stream || 'IT',
+        role: cleanRole,
+        stream: cleanStream,
         is_verified,
         created_at: new Date().toISOString()
       };
@@ -1155,11 +1274,19 @@ const db = {
       } catch (err) {
         console.error('[Campus2Career DB] Cloud markUserVerified error:', err.message, err.detail || '');
         lastDbError = err.message;
-        throw err;
       }
     }
-    if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
-      throw new Error('Database pool not connected: Missing POSTGRES_URL or DATABASE_URL environment variable on server.');
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('users')
+          .update({ is_verified: true })
+          .ilike('email', normalized)
+          .select()
+          .maybeSingle();
+        if (!error && data) return data;
+      } catch (supaErr) {}
     }
     const store = getLocalStore();
     const u = store.users.find(usr => usr.email.toLowerCase() === normalized);
@@ -2146,12 +2273,20 @@ const db = {
       } catch (err) {
         console.error('[DB Insert Error - pending_verifications]:', err.message, err.detail || '');
         lastDbError = err.message;
-        throw err;
       }
     }
 
-    if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
-      throw new Error('Database pool not connected: Missing POSTGRES_URL or DATABASE_URL environment variable on server.');
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        await supabase.from('pending_verifications').delete().ilike('email', normalized);
+        const { data, error } = await supabase
+          .from('pending_verifications')
+          .insert([{ email: normalized, pin, token, expires_at: expiresAt.toISOString() }])
+          .select()
+          .single();
+        if (!error && data) return data;
+      } catch (supaErr) {}
     }
 
     const store = getLocalStore();
@@ -2190,12 +2325,26 @@ const db = {
       } catch (err) {
         console.error('[DB Lookup Error - pending_verifications]:', err.message, err.detail || '');
         lastDbError = err.message;
-        throw err;
       }
     }
 
-    if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
-      throw new Error('Database pool not connected: Missing POSTGRES_URL or DATABASE_URL environment variable on server.');
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('pending_verifications')
+          .select('*')
+          .ilike('email', normalized)
+          .order('created_at', { ascending: false })
+          .limit(5);
+        if (!error && Array.isArray(data)) {
+          const match = data.find(v =>
+            (String(v.token || '').trim() === cleanTokenOrPin || String(v.pin || '').trim() === cleanTokenOrPin) &&
+            new Date(v.expires_at).getTime() > (now.getTime() - 120000)
+          );
+          if (match) return match;
+        }
+      } catch (supaErr) {}
     }
 
     const store = getLocalStore();
@@ -2218,12 +2367,15 @@ const db = {
       } catch (err) {
         console.error('[DB Delete Error - pending_verifications]:', err.message, err.detail || '');
         lastDbError = err.message;
-        throw err;
       }
     }
 
-    if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
-      throw new Error('Database pool not connected: Missing POSTGRES_URL or DATABASE_URL environment variable on server.');
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        await supabase.from('pending_verifications').delete().ilike('email', normalized);
+        return;
+      } catch (supaErr) {}
     }
 
     const store = getLocalStore();

@@ -1,7 +1,9 @@
 {
   "provider": "brevo",
-  "brevo_api_key": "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",
+  "brevo_api_key": "",
   "brevo_from_email": "campus2career7@gmail.com",
+  "resend_api_key": "",
+  "resend_from_email": "onboarding@resend.dev",
   "sender_name": "Campus2Career Verification",
   "sender_email": "campus2career7@gmail.com",
   "smtp_enabled": true,

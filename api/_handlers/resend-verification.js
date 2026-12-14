@@ -84,8 +84,19 @@ module.exports = async (req, res) => {
     }
 
     const isDelivered = Boolean(emailResult && emailResult.delivered);
+    const isProd = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
 
     if (!isDelivered) {
+      if (!isProd) {
+        return res.status(200).json({
+          success: true,
+          delivered: false,
+          localFallback: true,
+          fallbackPin: pin,
+          message: `New local verification PIN generated: ${pin} (email provider unavailable).`,
+          email: normalizedEmail
+        });
+      }
       return res.status(500).json({
         success: false,
         delivered: false,
