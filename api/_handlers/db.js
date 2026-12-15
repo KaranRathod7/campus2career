@@ -8,6 +8,7 @@ const { createClient } = require('@supabase/supabase-js');
 let pool = null;
 let lastDbError = null;
 let supabaseClient = null;
+let poolUnavailableUntil = 0;
 
 function getSupabaseClient() {
   if (supabaseClient) return supabaseClient;
@@ -38,6 +39,7 @@ function getConnectionString() {
 }
 
 function initPool() {
+  if (Date.now() < poolUnavailableUntil) return null;
   if (pool) return pool;
 
   const connectionString = getConnectionString();
@@ -55,7 +57,7 @@ function initPool() {
 
       let poolConfig = {
         max: 5,
-        connectionTimeoutMillis: 10000,
+        connectionTimeoutMillis: 2500,
         idleTimeoutMillis: 30000
       };
 
@@ -102,7 +104,7 @@ function initPool() {
         password: process.env.PGPASSWORD,
         ssl: (process.env.PGHOST === 'localhost' || process.env.PGHOST === '127.0.0.1') ? false : { rejectUnauthorized: false },
         max: 5,
-        connectionTimeoutMillis: 10000,
+        connectionTimeoutMillis: 2500,
         idleTimeoutMillis: 30000
       });
       console.log('[Campus2Career DB] PostgreSQL / Supabase pool configured via PGHOST.');
@@ -441,6 +443,10 @@ async function ensureSchema() {
         }
       } catch (fastErr) {
         console.warn('[Campus2Career DB] Fast schema check notice:', fastErr.message);
+        const msg = String(fastErr.message || '').toLowerCase();
+        if (msg.includes('timeout') || msg.includes('enotfound') || msg.includes('econnrefused') || msg.includes('enetunreach')) {
+          poolUnavailableUntil = Date.now() + 30000;
+        }
         throw fastErr;
       }
 
