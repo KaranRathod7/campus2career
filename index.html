@@ -17,6 +17,18 @@
   <!-- Chart.js for radar & competence evolution over time -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
+  <!-- Preconnect & DNS-Prefetch for Instant YouTube Player & Fonts -->
+  <link rel="preconnect" href="https://www.youtube.com" crossorigin>
+  <link rel="preconnect" href="https://i.ytimg.com" crossorigin>
+  <link rel="preconnect" href="https://s.ytimg.com" crossorigin>
+  <link rel="preconnect" href="https://www.google.com" crossorigin>
+  <link rel="dns-prefetch" href="https://www.youtube.com">
+  <link rel="dns-prefetch" href="https://www.youtube-nocookie.com">
+  <link rel="dns-prefetch" href="https://i.ytimg.com">
+  <link rel="dns-prefetch" href="https://s.ytimg.com">
+  <link rel="dns-prefetch" href="https://googlevideo.com">
+  <link rel="dns-prefetch" href="https://yt3.ggpht.com">
+
   <!-- Google Fonts: Inter & JetBrains Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -2369,7 +2381,7 @@
   </div>
 
   <!-- RESOURCE VIEWER MODAL (YOUTUBE & DOCS) WITH ACTIVE STUDY STOPWATCH -->
-  <div id="resourceModal" class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm hidden items-center justify-center p-4">
+  <div id="resourceModal" class="fixed inset-0 z-50 bg-slate-950/85 hidden items-center justify-center p-4">
     <div class="bg-white rounded-2xl max-w-4xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[94vh]">
       <div class="p-4 bg-slate-900 text-white flex items-center justify-between">
         <div class="flex items-center space-x-2">
@@ -2462,8 +2474,18 @@
         </div>
 
         <!-- Video Embed Player Container -->
-        <div id="resVideoEmbedContainer" class="relative rounded-xl overflow-hidden border border-slate-300 aspect-video bg-black shadow-inner">
-          <iframe id="resYoutubeIframe" class="w-full h-full" src="" frameborder="0" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; fullscreen" allowfullscreen="true" disablepictureinpicture="true"></iframe>
+        <div id="resVideoEmbedContainer" class="relative rounded-xl overflow-hidden border border-slate-300 aspect-video bg-black shadow-inner" style="transform: translateZ(0); contain: layout paint;">
+          <!-- Instant Thumbnail & Loader Overlay while YouTube initializes -->
+          <div id="resVideoLoadingOverlay" class="hidden absolute inset-0 z-10 bg-slate-950 flex flex-col items-center justify-center pointer-events-none">
+            <img id="resVideoLoadingThumb" src="" alt="" class="absolute inset-0 w-full h-full object-cover opacity-45">
+            <div class="relative z-10 flex flex-col items-center space-y-2.5 px-4 py-3 rounded-2xl bg-slate-950/75 border border-white/10">
+              <div class="w-10 h-10 rounded-full bg-red-600 text-white flex items-center justify-center shadow-lg">
+                <i class="fa-solid fa-spinner fa-spin text-sm"></i>
+              </div>
+              <span class="text-[11px] font-bold text-white tracking-wide">Loading HD Lecture Player...</span>
+            </div>
+          </div>
+          <iframe id="resYoutubeIframe" class="w-full h-full relative z-0" src="" loading="eager" frameborder="0" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen="true" disablepictureinpicture="true" style="transform: translateZ(0);"></iframe>
           
           <!-- Direct Stream Card Fallback -->
           <div id="resDirectCard" class="hidden absolute inset-0 bg-slate-950 flex flex-col items-center justify-center p-6 text-center text-white bg-cover bg-center">
@@ -27425,6 +27447,10 @@ function onWizardBranchChanged(branchKey) {
         }
       });
 
+      document.getElementById('resourceModal').classList.remove('hidden');
+      document.getElementById('resourceModal').classList.add('flex');
+      lockBodyScroll(true);
+
       switchPlaylistLesson(lessonIdx);
 
       // Check if running on file:// protocol
@@ -27469,9 +27495,12 @@ function onWizardBranchChanged(branchKey) {
         }
       }, 1000);
 
-      document.getElementById('resourceModal').classList.remove('hidden');
-      document.getElementById('resourceModal').classList.add('flex');
-      lockBodyScroll(true);
+      const resModalEl = document.getElementById('resourceModal');
+      if (resModalEl && resModalEl.classList.contains('hidden')) {
+        resModalEl.classList.remove('hidden');
+        resModalEl.classList.add('flex');
+        lockBodyScroll(true);
+      }
     }
 
     function switchModalTrack(track) {
@@ -27540,16 +27569,47 @@ function onWizardBranchChanged(branchKey) {
       const directLink = document.getElementById('resModalDirectLink');
       const embedContainer = document.getElementById('resVideoEmbedContainer');
       const iframe = document.getElementById('resYoutubeIframe');
+      const loadingOverlay = document.getElementById('resVideoLoadingOverlay');
+      const loadingThumb = document.getElementById('resVideoLoadingThumb');
 
       if (directLink) {
         directLink.href = lesson.youtubeUrl;
         directLink.classList.remove('hidden');
       }
 
+      if (loadingOverlay && lesson.vid) {
+        if (loadingThumb) loadingThumb.src = `https://i.ytimg.com/vi/${lesson.vid}/hqdefault.jpg`;
+        loadingOverlay.classList.remove('hidden');
+      }
+
       if (iframe && embedContainer) {
-        const joiner = lesson.embedUrl.includes('?') ? '&' : '?';
-        iframe.src = lesson.embedUrl + joiner + 'enablejsapi=1&origin=' + encodeURIComponent(window.location.origin || 'http://localhost:8000');
+        const hasHttpOrigin = window.location.origin && window.location.origin.startsWith('http');
+        const params = new URLSearchParams({
+          autoplay: '1',
+          playsinline: '1',
+          rel: '0',
+          modestbranding: '1',
+          iv_load_policy: '3',
+          enablejsapi: '1'
+        });
+        if (hasHttpOrigin) params.set('origin', window.location.origin);
+        const baseEmbed = (lesson.embedUrl || `https://www.youtube.com/embed/${lesson.vid}`).split('?')[0];
+        const targetSrc = `${baseEmbed}?${params.toString()}`;
+
+        const hideOverlay = () => {
+          if (loadingOverlay) loadingOverlay.classList.add('hidden');
+        };
+        iframe.onload = hideOverlay;
+        setTimeout(hideOverlay, 2500);
+
+        iframe.src = targetSrc;
         embedContainer.classList.remove('hidden');
+      }
+
+      // Preload next lesson thumbnail in background for instant switching
+      if (activePlaylist && activePlaylist[idx + 1] && activePlaylist[idx + 1].vid) {
+        const preloadImg = new Image();
+        preloadImg.src = `https://i.ytimg.com/vi/${activePlaylist[idx + 1].vid}/hqdefault.jpg`;
       }
 
       // Update direct stream card
@@ -27562,7 +27622,7 @@ function onWizardBranchChanged(branchKey) {
       if (directChannel) directChannel.innerText = 'Channel / Source: ' + (lesson.source || 'Curated Academic Faculty');
       if (directPlayBtn) directPlayBtn.href = lesson.youtubeUrl;
       if (directThumbnailBg) {
-        directThumbnailBg.style.backgroundImage = "url('https://img.youtube.com/vi/" + lesson.vid + "/hqdefault.jpg')";
+        directThumbnailBg.style.backgroundImage = "url('https://i.ytimg.com/vi/" + lesson.vid + "/hqdefault.jpg')";
       }
     }
 
@@ -32976,23 +33036,79 @@ function onWizardBranchChanged(branchKey) {
       ]
     };
 
+    let _ytPrewarmed = false;
+    function prewarmYouTubeConnections() {
+      if (_ytPrewarmed) return;
+      _ytPrewarmed = true;
+      try {
+        // Warm YouTube widget API script in browser cache during idle time
+        if (!document.getElementById('yt-widgetapi-preload')) {
+          const link = document.createElement('link');
+          link.id = 'yt-widgetapi-preload';
+          link.rel = 'prefetch';
+          link.as = 'script';
+          link.href = 'https://www.youtube.com/iframe_api';
+          document.head.appendChild(link);
+        }
+      } catch (e) {}
+    }
+
+    function prewarmYouTubeVideo(vid) {
+      prewarmYouTubeConnections();
+      if (!vid) return;
+      try {
+        const img = new Image();
+        img.src = `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+      } catch (e) {}
+    }
+
     function playMarathonVideo(container, vid, streamKey, title) {
       if (!container) return;
       container.onclick = null;
       container.classList.remove('cursor-pointer', 'group');
       const safeTitle = (title || 'One-Shot Revision Masterclass').replace(/"/g, '&quot;');
+      const hasHttpOrigin = window.location.origin && window.location.origin.startsWith('http');
+      const params = new URLSearchParams({
+        autoplay: '1',
+        playsinline: '1',
+        rel: '0',
+        modestbranding: '1',
+        iv_load_policy: '3',
+        fs: '1',
+        enablejsapi: '1'
+      });
+      if (hasHttpOrigin) params.set('origin', window.location.origin);
+
+      const overlayId = `marathon-loader-${vid}`;
       container.innerHTML = `
-        <iframe 
+        <div id="${overlayId}" class="absolute inset-0 z-10 bg-slate-950 flex items-center justify-center pointer-events-none">
+          <img src="https://i.ytimg.com/vi/${vid}/hqdefault.jpg" alt="" class="absolute inset-0 w-full h-full object-cover opacity-50">
+          <div class="relative z-10 w-12 h-12 rounded-full bg-red-600 text-white flex items-center justify-center shadow-xl">
+            <i class="fa-solid fa-spinner fa-spin text-base"></i>
+          </div>
+        </div>
+        <iframe
           id="iframe-${vid}"
-          src="https://www.youtube.com/embed/${vid}?autoplay=1&enablejsapi=1&rel=0&fs=1" 
-          title="${safeTitle}" 
-          class="w-full h-full rounded-xl" 
-          frameborder="0" 
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; fullscreen" 
+          src="https://www.youtube.com/embed/${vid}?${params.toString()}"
+          title="${safeTitle}"
+          loading="eager"
+          class="w-full h-full rounded-xl relative z-0"
+          style="transform: translateZ(0);"
+          frameborder="0"
+          referrerpolicy="strict-origin-when-cross-origin"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
           allowfullscreen="true"
           disablepictureinpicture="true">
         </iframe>
       `;
+      const iframeEl = document.getElementById(`iframe-${vid}`);
+      const hideLoader = () => {
+        const ov = document.getElementById(overlayId);
+        if (ov) ov.remove();
+      };
+      if (iframeEl) iframeEl.onload = hideLoader;
+      setTimeout(hideLoader, 2500);
+
       trackMarathonStudy(streamKey, title);
     }
 
@@ -33155,8 +33271,8 @@ function onWizardBranchChanged(branchKey) {
               </span>
             </div>
             
-            <div id="marathon-player-${m.vid}" onclick="playMarathonVideo(this, '${m.vid}', '${streamKey}', '${m.title.replace(/'/g, "\\'")}')" class="relative rounded-xl overflow-hidden aspect-video bg-slate-900 border border-slate-200 dark:border-slate-800 group cursor-pointer" title="Click to play masterclass video">
-              <img src="https://img.youtube.com/vi/${m.vid}/hqdefault.jpg" alt="${m.title}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
+            <div id="marathon-player-${m.vid}" onmouseenter="prewarmYouTubeVideo('${m.vid}')" ontouchstart="prewarmYouTubeVideo('${m.vid}')" onclick="playMarathonVideo(this, '${m.vid}', '${streamKey}', '${m.title.replace(/'/g, "\\'")}')" class="relative rounded-xl overflow-hidden aspect-video bg-slate-900 border border-slate-200 dark:border-slate-800 group cursor-pointer" style="transform: translateZ(0); contain: layout paint;" title="Click to play masterclass video">
+              <img src="https://i.ytimg.com/vi/${m.vid}/hqdefault.jpg" loading="lazy" decoding="async" alt="${m.title}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-150">
               <div class="absolute inset-0 bg-black/40 flex items-center justify-center opacity-90 group-hover:opacity-100 transition-opacity">
                 <div class="w-14 h-14 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center shadow-xl group-hover:scale-110 transition-transform">
                   <i class="fa-solid fa-play text-lg ml-1"></i>
@@ -33226,6 +33342,11 @@ function onWizardBranchChanged(branchKey) {
       renderOneShotMarathonCards();
       updateInboxBadge();
       checkUrlVerificationParams();
+      if (typeof requestIdleCallback === 'function') {
+        requestIdleCallback(() => prewarmYouTubeConnections(), { timeout: 2000 });
+      } else {
+        setTimeout(() => prewarmYouTubeConnections(), 1200);
+      }
     });
 
     /* ========================================================================= */
