@@ -827,7 +827,7 @@
           <button onclick="navigateTo('analyzer')" class="hover:text-slate-900">Skill Level Diagram</button>
           <button onclick="navigateTo('resources')" class="hover:text-slate-900">Revision Hub</button>
           <button onclick="navigateTo('mcq')" class="hover:text-slate-900">MCQ Benchmark</button>
-          <button onclick="setRole('recruiter')" class="hover:text-slate-900">Recruiter Portal</button>
+          <button onclick="navigateTo('recruiter-candidates')" class="hover:text-slate-900">Recruiter Portal</button>
           <button onclick="openShareModal()" class="hover:text-teal-700 font-semibold">Share Link</button>
         </div>
       </div>
@@ -876,12 +876,12 @@
 
         <div>
           <label class="block text-[11px] font-bold uppercase text-slate-500 mb-1.5">Select Your Portal Role</label>
-          <div class="grid grid-cols-2 p-1 bg-slate-100 rounded-xl text-xs font-semibold">
-            <button id="authRole-student" onclick="setAuthRole('student')" class="py-2 rounded-lg bg-white text-slate-900 shadow-xs transition-all">
-              <i class="fa-solid fa-user-graduate mr-1 text-[#008080]"></i> Student Learner
+          <div class="grid grid-cols-2 p-1 bg-slate-100 rounded-xl text-xs font-semibold gap-1">
+            <button type="button" id="authRole-student" onclick="setAuthRole('student')" class="py-2 rounded-lg bg-[#008080] text-white shadow-xs transition-all font-bold">
+              <i id="authRoleIcon-student" class="fa-solid fa-user-graduate mr-1 text-white"></i> Student Learner
             </button>
-            <button id="authRole-recruiter" onclick="setAuthRole('recruiter')" class="py-2 rounded-lg text-slate-500 hover:text-slate-800 transition-all">
-              <i class="fa-solid fa-building-columns mr-1 text-slate-400"></i> Recruiter / Tech Lead
+            <button type="button" id="authRole-recruiter" onclick="setAuthRole('recruiter')" class="py-2 rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-all font-medium">
+              <i id="authRoleIcon-recruiter" class="fa-solid fa-building-columns mr-1 text-slate-400"></i> Recruiter / Tech Lead
             </button>
           </div>
         </div>
@@ -30111,11 +30111,11 @@ function onWizardBranchChanged(branchKey) {
         if (isSignUp) {
           submitBtn.innerHTML = isRecruiter
             ? `<span>Create Recruiter Account &amp; Verify &rarr;</span>`
-            : `<span>Create Account &amp; Start Diagnostic &rarr;</span>`;
+            : `<span>Create Student Account &amp; Start Diagnostic &rarr;</span>`;
         } else {
           submitBtn.innerHTML = isRecruiter
             ? `<span>Log In to Recruiter Portal &rarr;</span>`
-            : `<span>Log In to Dashboard &rarr;</span>`;
+            : `<span>Log In as Student Learner &rarr;</span>`;
         }
       }
     }
@@ -30124,13 +30124,33 @@ function onWizardBranchChanged(branchKey) {
       appState.authRole = (role === 'recruiter') ? 'recruiter' : 'student';
       const sBtn = document.getElementById('authRole-student');
       const rBtn = document.getElementById('authRole-recruiter');
+      const sIcon = document.getElementById('authRoleIcon-student');
+      const rIcon = document.getElementById('authRoleIcon-recruiter');
+      const modalTitle = document.getElementById('authModalTitle');
+
+      const activeBtnClass = "py-2 rounded-lg bg-[#008080] text-white shadow-sm transition-all font-bold cursor-pointer";
+      const inactiveBtnClass = "py-2 rounded-lg text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-all font-medium cursor-pointer";
 
       if (appState.authRole === 'student') {
-        if (sBtn) sBtn.className = "py-2 rounded-lg bg-white text-slate-900 shadow-xs transition-all font-semibold";
-        if (rBtn) rBtn.className = "py-2 rounded-lg text-slate-500 hover:text-slate-800 transition-all font-medium";
+        if (sBtn) sBtn.className = activeBtnClass;
+        if (rBtn) rBtn.className = inactiveBtnClass;
+        if (sIcon) sIcon.className = "fa-solid fa-user-graduate mr-1 text-white";
+        if (rIcon) rIcon.className = "fa-solid fa-building-columns mr-1 text-slate-400";
+        if (modalTitle && appState.authMode !== 'forgot') {
+          modalTitle.innerText = appState.authMode === 'signup' ? "Create Student Account" : "Log In as Student Learner";
+        }
+        const alertEl = document.getElementById('authStatusAlert');
+        if (alertEl && alertEl.innerText && alertEl.innerText.includes('Recruiter Access')) {
+          alertEl.classList.add('hidden');
+        }
       } else {
-        if (rBtn) rBtn.className = "py-2 rounded-lg bg-white text-slate-900 shadow-xs transition-all font-semibold";
-        if (sBtn) sBtn.className = "py-2 rounded-lg text-slate-500 hover:text-slate-800 transition-all font-medium";
+        if (rBtn) rBtn.className = activeBtnClass;
+        if (sBtn) sBtn.className = inactiveBtnClass;
+        if (rIcon) rIcon.className = "fa-solid fa-building-columns mr-1 text-white";
+        if (sIcon) sIcon.className = "fa-solid fa-user-graduate mr-1 text-slate-400";
+        if (modalTitle && appState.authMode !== 'forgot') {
+          modalTitle.innerText = appState.authMode === 'signup' ? "Create Recruiter Account" : "Recruiter Sign In / Sign Up";
+        }
       }
       updateAuthSubmitLabel();
     }
@@ -31759,17 +31779,15 @@ function onWizardBranchChanged(branchKey) {
         }
         if (upTab) upTab.className = "py-2.5 rounded-lg bg-[#008080] text-white shadow-xs transition-all font-bold";
         if (inTab) inTab.className = "py-2.5 rounded-lg text-slate-600 hover:text-slate-900 transition-all font-semibold";
-        if (modalTitle) modalTitle.innerText = "Create Your Account";
         if (nameField) nameField.classList.remove('hidden');
         if (usernameField) usernameField.classList.remove('hidden');
-        updateAuthSubmitLabel();
+        setAuthRole(appState.authRole || 'student');
       } else {
         if (inTab) inTab.className = "py-2.5 rounded-lg bg-[#008080] text-white shadow-xs transition-all font-bold";
         if (upTab) upTab.className = "py-2.5 rounded-lg text-slate-600 hover:text-slate-900 transition-all font-semibold";
-        if (modalTitle) modalTitle.innerText = "Log In to Campus2Career";
         if (nameField) nameField.classList.add('hidden');
         if (usernameField) usernameField.classList.add('hidden');
-        updateAuthSubmitLabel();
+        setAuthRole(appState.authRole || 'student');
 
         // Check active brute-force security lockout
         const lockoutUntil = parseInt(localStorage.getItem('c2c_login_lockout_until') || '0', 10);
